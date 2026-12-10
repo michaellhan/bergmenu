@@ -6,7 +6,7 @@
       "runtimeExecutable": "sh",
       "runtimeArgs": [
         "-c",
-        "cd /tmp && exec python3 -m http.server ${PORT:-8123} --directory /Users/mhan/Desktop/projects/bergmenu"
+        "cd /tmp && exec python3 -m http.server ${PORT:-8123} --directory /Users/mhan/projects/harvard/bergmenu"
       ],
       "port": 8123,
       "autoPort": true
