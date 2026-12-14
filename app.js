@@ -35,6 +35,8 @@
   const PASTA = "whole grain pasta bar";
   const BREAD = /cornbread|bread|roll|hawaiian|biscuit|cracker|tortilla/i;
   const TOPPING = /topping|sauce|sprinkles|cherry|cherries|fudge|whipped|sugar|^banana$/i;
+  // a dessert in its own right, whatever it's topped with ("Sugar Cookie")
+  const SWEET = /cookie|cake|brownie|blondie|\bbars?\b|\bpie\b|pudding|cobbler|crisp|crumble|tart|parfait|donut|muffin|mousse/i;
   const CONDIMENT = /sauce|salsa|chutney|raita|sour cream|guacamole|pico de gallo|crema|dressing|vinaigrette|mayo|butter$|lettuce|^shredded|^diced|^sliced|^chopped|bacon bits|pickle|wedges|naan|garlic bread|cornbread|biscuits|chips|broth|^cheddar vegan$|^lettuce$/i;
   const DISH = /chicken|beef|pork|tofu|salmon|fish|shrimp|cod\b|turkey|tempeh|seitan|paneer|egg|sausage|bacon|ham\b|burger|bowl|lo mein|pasta|penne|curry|stew|dal\b|chole|koshari|bajias|tikki|paella|casserole|mac & cheese|parmesan|ramen|pho|taco|burrito|quesadilla|banh mi|sandwich|wrap|sub\b|plate|fajita|gyro|souvlaki|ribs|barbacoa|carnitas|guisada|tagine|masala|potstickers|skillet|shakshuka|omelette|pancakes|waffles|french toast|quiche|scramble|hash\b/i;
   const SIDE = /rice|potato|fries|tots|hashbrowns|beans|broccoli|carrots|zucchini|squash|kale|cabbage|spinach|vegetabl|corn|mushrooms|peppers|onions|cole slaw|salad|greens|orzo|noodles|quinoa|farro|lentils|chick ?peas|asparagus|eggplant|cauliflower|gomen|fossolia|starch|oatmeal|fruit|berries|bananas|oranges|pineapple|melon|cantaloupe|apples|yogurt|cottage cheese/i;
@@ -49,7 +51,7 @@
       return c === "breakfast" ? "Breakfast" : "Mains";
     }
     if (c === "chili bar/stew" && BREAD.test(name)) return null;
-    if (c === "desserts" && TOPPING.test(name)) return null;
+    if (c === "desserts" && TOPPING.test(name) && !SWEET.test(name)) return null;
     for (const [g, names] of GROUPS) if (names.includes(c)) return g;
     return "Sides";
   };
@@ -148,7 +150,11 @@
   // here (so no open/closed line), and most post one all-day menu.
   const house = (id, name, file, hours = HOUSE_HOURS) => ({ id, name, file, group: "Houses", hours, note: HOUSE_NOTE, meals: HOUSE_MEALS });
   const grad = (id, name, file, meals = ["All Day"]) => ({ id, name, file, group: "Grad schools", hours: [], meals });
+  // "All halls" puts one meal at Annenberg and every House side by side. Its
+  // hours are the Houses' (to open on the next meal); it shows no status line.
+  const COMPARE = { id: "all", name: "All halls", file: null, group: "Compare", hours: HOUSE_HOURS, meals: HOUSE_MEALS, compare: true };
   const HALLS = [
+    COMPARE,
     { id: "annenberg", name: "Annenberg", file: "menu", group: "First-years", hours: BERG_HOURS, note: BERG_NOTE, meals: HOUSE_MEALS },
     house("adams", "Adams", "adams"),
     house("cabot", "Cabot", "cabot-pfoho"),
@@ -168,8 +174,16 @@
     grad("gsas", "GSAS Commons", "gsas", ["Lunch", "Dinner"]),
     grad("sec", "SEC", "sec"),
   ];
-  const DEFAULT_HALL = HALLS[0];
+  const DEFAULT_HALL = HALLS.find((h) => h.id === "annenberg");
   const hallById = (id) => HALLS.find((h) => h.id === (id || "").toLowerCase());
+  // the kitchens "All halls" compares: Annenberg and the Houses, one per file
+  const KITCHENS = [];
+  for (const h of HALLS) {
+    if (h.group !== "First-years" && h.group !== "Houses") continue;
+    const k = KITCHENS.find((x) => x.file === h.file);
+    if (k) k.halls.push(h); else KITCHENS.push({ file: h.file, halls: [h] });
+  }
+  for (const k of KITCHENS) k.name = k.halls.map((h) => h.name).join(" · ");
   let HOURS = BERG_HOURS, MEALS = HOUSE_MEALS;
   const dayData = (iso) => {
     for (const w of state.data ? state.data.weeks : []) for (const d of w.days) if (d.date === iso) return d;
@@ -177,11 +191,24 @@
   // Holidays and breaks: a day inside the scraped range with no posted meal
   // counts as closed for that meal. Outside the range, trust the schedule.
   // (the Houses' Saturday brunch is posted as lunch)
-  const served = (d, slot) => d.meals.some((m) => m.name === slot
+  const slotMeal = (d, slot) => d.meals.find((m) => m.name === slot
     || (m.name === "Brunch" && (slot === "Breakfast" || slot === "Lunch"))
     || (m.name === "Lunch" && slot === "Brunch"));
+  // HUDS posts "Kirkland House Closed for Special Event" as a dish; the
+  // scraper turns it into the meal's `closed` list of hall ids ("all": the kitchen)
+  const closedFor = (m, hall = state.hall) => !!(m && m.closed) && (m.closed.includes("all") || m.closed.includes(hall.id));
+  const served = (d, slot) => { const m = slotMeal(d, slot); return !!m && !closedFor(m); };
+  // A break: from the scraper's breakFrom until the day it reopens (unknown
+  // until HUDS posts that menu), every meal is off.
+  const onBreak = (iso) => {
+    const b = state.data && state.data.breakFrom;
+    return !!b && iso >= b && (!state.data.reopens || iso < state.data.reopens);
+  };
+  const BREAKS = { 11: "Thanksgiving break", 12: "winter break", 1: "winter break", 3: "spring break", 5: "the summer", 6: "the summer", 7: "the summer", 8: "the summer" };
+  const breakName = (iso) => BREAKS[Number(iso.slice(5, 7))] || "break";
   const slotsFor = (iso) => {
     const wd = parse(iso).getDay(), d = dayData(iso);
+    if (!d && onBreak(iso)) return [];
     return HOURS.filter(([, , , days]) => !days || days.includes(wd))
       .map(([n, a, b, , , open]) => [wd === 0 && n === "Lunch" ? "Brunch" : n, a, b, open])
       .filter(([n]) => !d || served(d, n));
@@ -209,8 +236,8 @@
   function updateStatus() {
     const { iso, mins } = nowParts();
     const box = $("#status"), text = $("#statusText");
-    box.hidden = !HOURS.length;
-    if (!HOURS.length) return;
+    box.hidden = !HOURS.length || !!state.hall.compare;
+    if (box.hidden) return;
     const cur = slotsFor(iso).find(([, a, b]) => mins >= a && mins < b);
     let msg;
     if (cur) {
@@ -224,12 +251,16 @@
       } else {
         // the next day that's open at all (skips holidays and breaks)
         msg = "Closed";
-        for (let i = 1; i <= 21; i++) {
+        // on a break, or done for the night before one
+        if (onBreak(iso) || onBreak(addDays(iso, 1))) {
+          const back = state.data.reopens;
+          msg = `Closed for ${breakName(state.data.breakFrom)}` + (back ? ` · back ${fmt(back, { month: "short", day: "numeric" })}` : "");
+        }
+        for (let i = 1; i <= 21 && msg === "Closed"; i++) {
           const s = slotsFor(addDays(iso, i))[0];
           if (!s) continue;
           const when = i === 1 ? "tomorrow" : i < 7 ? fmt(addDays(iso, i), { weekday: "short" }) : fmt(addDays(iso, i), { month: "short", day: "numeric" });
           msg = `Closed · ${s[0]} ${when} at ${clock(s[1])}`;
-          break;
         }
       }
     }
@@ -292,10 +323,20 @@
     return e;
   }
 
-  // `fk` (a fix key) gives the dish a remove / put-back button while editing
-  function itemLi(it, fk) {
+  // `fk` (a fix key) gives the dish a remove / put-back button while editing;
+  // otherwise the dish is a button that opens its nutrition label. `where` says
+  // where it's served ({file, date, meal, hall}), for the label's "coming up".
+  function itemLi(it, fk, where) {
     const li = el("li", (it.staple ? "staple" : "") + (it.removed ? " removed" : ""));
-    li.append(el("span", null, it.name));
+    if (edit) li.append(el("span", null, it.name));
+    else {
+      const b = el("button", "dish");
+      b.append(el("span", "dn", it.name));
+      const n = nutLine(it.name);
+      if (n) b.append(el("small", "nut", n));
+      b.onclick = () => openDish(it, where);
+      li.append(b);
+    }
     if (edit && fk) {
       const b = el("button", "x", it.removed ? "↺" : "×");
       b.title = it.removed ? "Put back" : "Remove";
@@ -329,7 +370,8 @@
   // Two buttons: an icon in the card header (desktop) and a labelled one under
   // the list (phones, where the header is hidden).
   function shareButtons(d, meal, dishes) {
-    const title = `${meal.name === "All Day" ? "Menu" : meal.name} at ${state.hall.name}, ${fmt(d.date, { weekday: "long", month: "short", day: "numeric" })}`;
+    const when = fmt(d.date, { weekday: "long", month: "short", day: "numeric" });
+    const title = state.hall.compare ? `${meal.name} at every dining hall, ${when}` : `${meal.name === "All Day" ? "Menu" : meal.name} at ${state.hall.name}, ${when}`;
     const url = viewURL(d.date, meal.name === "Brunch" ? state.meal : meal.name);
     const onclick = async (e) => {
       const b = e.currentTarget;
@@ -387,7 +429,8 @@
       const sec = el("div", "grp");
       sec.append(el("h4", null, m.name));
       const ul = el("ul");
-      hits.forEach((it) => ul.append(itemLi({ ...it, staple: false })));
+      const at = { file: state.hall.file, hall: state.hall.name, date: d.date, meal: m.name };
+      hits.forEach((it) => ul.append(itemLi({ ...it, staple: false }, null, at)));
       sec.append(ul);
       card.append(sec);
       any = true;
@@ -396,6 +439,7 @@
   }
 
   function renderDay(d, today) {
+    if (state.hall.compare) return state.q ? renderCompareSearchDay(d, today) : renderCompareDay(d, today);
     if (state.q) return renderSearchDay(d, today);
     const card = dayCard(d, today);
     const meal = mealFor(d);
@@ -403,10 +447,16 @@
     if (!meal) {
       // the grad cafés open weekdays only
       const wknd = state.hall.group === "Grad schools" && /^S/.test(d.weekday);
-      const none = !d.meals.length ? (wknd ? "Closed weekends" : "No menu posted") : state.meal === "Brain Break" ? "No Brain Break tonight" : "Not served";
+      const none = !d.meals.length ? (onBreak(d.date) ? `Closed for ${breakName(state.data.breakFrom)}` : wknd ? "Closed weekends" : "No menu posted")
+        : state.meal === "Brain Break" ? "No Brain Break tonight" : "Not served";
       card.append(el("p", "none", none));
       if (edit) card.append(editBox(fk));
       return card;
+    }
+    const at = { file: state.hall.file, hall: state.hall.name, date: d.date, meal: meal.name };
+    if (closedFor(meal)) {
+      card.classList.add("shut");
+      card.append(el("p", "closednote", closedText(meal)));
     }
     if (meal.name === "Brunch") card.append(el("p", "mealnote", "Brunch"));
     // while editing, adding a dish sits at the top of the day, in reach
@@ -419,7 +469,7 @@
       if (bb) card.append(el("p", "mealnote", span(bb[1], bb[2], bb[5])));
       const sec = el("div", "grp");
       const ul = el("ul");
-      meal.categories.flatMap((c) => c.items).forEach((it) => ul.append(itemLi({ ...it, staple: false }, fk)));
+      meal.categories.flatMap((c) => c.items).forEach((it) => ul.append(itemLi({ ...it, staple: false }, fk, at)));
       sec.append(ul);
       card.append(sec, el("p", "basics", "Plus cereal, bagels and bread, fruit, and drinks"));
       addShare(card, d, meal, meal.categories.flatMap((c) => c.items).map((it) => it.name).slice(0, 6));
@@ -473,7 +523,7 @@
       const sec = el("div", "grp");
       if (g !== "Mains") sec.append(el("h4", null, g));
       const ul = el("ul");
-      items.forEach((it) => ul.append(itemLi(it, fk)));
+      items.forEach((it) => ul.append(itemLi(it, fk, at)));
       sec.append(ul);
       if (g === "Sides" && !edit && !autoSides) {
         const b = el("button", "more sidesbtn", "Hide sides");
@@ -507,7 +557,7 @@
         if (!items.length) continue;
         sec.append(el("h5", null, kind));
         const ul = el("ul");
-        items.sort((a, b) => a.name.localeCompare(b.name)).forEach((it) => ul.append(itemLi(it, fk)));
+        items.sort((a, b) => a.name.localeCompare(b.name)).forEach((it) => ul.append(itemLi(it, fk, at)));
         sec.append(ul);
       }
       card.append(sec);
@@ -516,13 +566,331 @@
     return card;
   }
 
+  const closedText = (m) => m.closedWhy ? `Closed for ${/^[aeiou]/i.test(m.closedWhy) ? "an" : "a"} ${m.closedWhy}` : "Closed";
+
+  // ---- All halls: one meal at every kitchen, side by side ----
+  // state.data is a frame of days; each day carries every kitchen's own day
+  // (`halls`), and `meals` lists what any of them serves (for the defaults).
+  function compareData(files) {
+    const starts = new Set();
+    for (const f of files.values()) if (f) for (const w of f.weeks) starts.add(w.start);
+    const weeks = [...starts].sort().map((start) => ({ start, end: addDays(start, 6), days: [] }));
+    for (const w of weeks) for (let i = 0; i < 7; i++) {
+      const iso = addDays(w.start, i);
+      const halls = KITCHENS.map((k) => {
+        const f = files.get(k.file);
+        let day = null;
+        if (f) for (const fw of f.weeks) for (const x of fw.days) if (x.date === iso) day = x;
+        return { k, day, data: f };
+      });
+      const names = new Set(halls.flatMap((h) => (h.day ? h.day.meals.filter((m) => !h.k.halls.every((x) => closedFor(m, x))).map((m) => m.name) : [])));
+      w.days.push({ date: iso, weekday: parse(iso).toLocaleDateString("en-US", { weekday: "long" }), meals: [...names].map((name) => ({ name, categories: [] })), halls });
+    }
+    const gen = [...files.values()].filter(Boolean).map((f) => f.generated).sort();
+    return { location: COMPARE.name, generated: gen[0], weeks };
+  }
+  // every dish of a kitchen's meal in the mains group (the ones worth comparing)
+  const mainsOf = (meal) => {
+    const out = [], seen = new Set();
+    for (const c of meal.categories) for (const it of c.items) {
+      if (seen.has(it.name) || c.staple || it.staple || it.removed) continue;
+      seen.add(it.name);
+      if (meal.name === "Brain Break" || (it.group || groupOf(c.name, it.name)) === "Mains") out.push(it);
+    }
+    return out;
+  };
+  // a kitchen's name and a button that opens it on this day and meal
+  const kitchenHead = (k, iso) => {
+    const b = el("button", "kname", k.name);
+    b.title = `Open ${k.name}`;
+    b.onclick = () => openKitchen(k, iso);
+    return b;
+  };
+  function openKitchen(k, iso) {
+    // Houses sharing a kitchen: the one picked last time, else the first
+    let saved = null;
+    try { saved = localStorage.getItem("berg.lastHall"); } catch (_) {}
+    const h = k.halls.find((x) => x.id === saved) || k.halls[0];
+    state.q = ""; q.value = "";
+    pickHall(h, { iso, meal: state.meal });
+    window.scrollTo(0, 0);
+  }
+  // Annenberg and the Houses mostly cook the same menu, so kitchens serving
+  // the same mains are one group, the biggest first: "Every hall", or "Every
+  // hall but Kirkland" and Kirkland's own. A dish that isn't in every group is
+  // highlighted, so what's different stands out.
+  const nameList = (names) => names.length < 3 ? names.join(" and ") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+  function renderCompareDay(d, today) {
+    const card = dayCard(d, today);
+    card.classList.add("cmp");
+    const groups = new Map(), off = [], notes = [];
+    let meal0 = null;
+    for (const h of d.halls) {
+      const meal = h.day && mealFor(h.day);
+      const shut = meal ? h.k.halls.filter((x) => closedFor(meal, x)) : [];
+      if (!meal || shut.length === h.k.halls.length) { off.push(h.k.name); continue; }
+      if (shut.length) notes.push(`${nameList(shut.map((x) => x.name))}: ${closedText(meal).toLowerCase()}`);
+      meal0 = meal0 || meal;
+      const items = mainsOf(meal);
+      const sig = items.map((it) => it.name).sort().join("|");
+      if (!groups.has(sig)) groups.set(sig, { items, ks: [], at: { file: h.k.file, hall: h.k.name, date: d.date, meal: meal.name } });
+      groups.get(sig).ks.push(h.k);
+    }
+    const list = [...groups.values()].sort((a, b) => b.ks.length - a.ks.length);
+    const serving = list.reduce((n, g) => n + g.ks.length, 0);
+    const inAll = (name) => list.every((g) => g.items.some((it) => it.name === name));
+    const box = el("div", "halls");
+    for (const g of list) {
+      const sec = el("section", "hallcol"), h3 = el("h3");
+      const missing = d.halls.filter((h) => !off.includes(h.k.name) && !g.ks.includes(h.k)).map((h) => h.k.name);
+      if (!missing.length && serving > 1) h3.append(off.length ? "Every open hall" : "Every hall");
+      else if (g.ks.length >= 4 && missing.length <= 2) h3.append(`Every hall but ${nameList(missing)}`);
+      else g.ks.forEach((k, i) => h3.append(...(i ? [", "] : []), kitchenHead(k, d.date)));
+      sec.append(h3);
+      if (g.items.length) {
+        const ul = el("ul");
+        for (const it of g.items) {
+          const li = itemLi(it, null, g.ks.length === 1 ? g.at : { ...g.at, hall: g.ks.length === serving ? "Every hall" : g.at.hall });
+          if (list.length > 1 && !inAll(it.name)) li.classList.add("diff");
+          ul.append(li);
+        }
+        sec.append(ul);
+      } else sec.append(el("p", "none", "Just the everyday stations"));
+      box.append(sec);
+    }
+    if (list.length) card.append(box);
+    else card.append(el("p", "none", d.meals.length ? `No ${state.meal === "Brain Break" ? "Brain Break" : state.meal.toLowerCase()} anywhere` : "No menus posted"));
+    for (const n of notes) card.append(el("p", "closednote", n));
+    if (off.length && list.length) card.append(el("p", "offline", `No ${state.meal === "Brain Break" ? "Brain Break" : state.meal.toLowerCase()}: ${off.join(", ")}`));
+    if (list.length > 1) card.append(el("p", "offline", "Highlighted: not on every hall's menu"));
+    const dishes = list.length ? list[0].items.map((it) => it.name) : [];
+    addShare(card, d, { name: meal0 && meal0.name === "Brunch" ? "Brunch" : state.meal }, dishes.slice(0, 6));
+    return card;
+  }
+  // search across every kitchen: one card per day, a section per kitchen and meal
+  function renderCompareSearchDay(d, today) {
+    const card = dayCard(d, today);
+    // per meal, kitchens with the same hits share one section
+    const meals = new Map();
+    for (const h of d.halls) for (const m of h.day ? h.day.meals : []) {
+      if (h.k.halls.every((x) => closedFor(m, x))) continue;
+      const seen = new Set(), hits = [];
+      for (const c of m.categories) for (const it of c.items) if (!it.removed && matches(it.name) && !seen.has(it.name)) { seen.add(it.name); hits.push(it); }
+      if (!hits.length) continue;
+      if (!meals.has(m.name)) meals.set(m.name, new Map());
+      const sig = hits.map((it) => it.name).sort().join("|"), by = meals.get(m.name);
+      if (!by.has(sig)) by.set(sig, { hits, ks: [] });
+      by.get(sig).ks.push(h.k);
+    }
+    const order = [...meals.keys()].sort((a, b) => MEAL_RANK.indexOf(a) - MEAL_RANK.indexOf(b));
+    for (const name of order) for (const g of meals.get(name).values()) {
+      const sec = el("div", "grp"), h4 = el("h4");
+      const everyHouse = KITCHENS.filter((k) => k.file !== "menu").every((k) => g.ks.includes(k));
+      if (everyHouse && g.ks.length > 1) h4.append(el("span", "kname", g.ks.length === KITCHENS.length ? "Every hall" : "Every House"));
+      else g.ks.forEach((k, i) => h4.append(...(i ? [", "] : []), kitchenHead(k, d.date)));
+      h4.append(" · " + name);
+      sec.append(h4);
+      const ul = el("ul");
+      const at = { file: g.ks[0].file, hall: g.ks.length > 1 ? (everyHouse ? h4.firstChild.textContent : g.ks[0].name) : g.ks[0].name, date: d.date, meal: name };
+      g.hits.forEach((it) => ul.append(itemLi({ ...it, staple: false }, null, at)));
+      sec.append(ul);
+      card.append(sec);
+    }
+    return order.length ? card : null;
+  }
+
+  // every meal of a day, as [meal, kitchen] (kitchen null for a single hall)
+  const mealsOf = (d) => (d.halls ? d.halls.flatMap((h) => (h.day ? h.day.meals.map((m) => [m, h.k]) : [])) : d.meals.map((m) => [m, null]));
   const countHits = (w) => {
     let n = 0;
-    for (const d of w.days) for (const m of d.meals) for (const c of m.categories) {
+    for (const d of w.days) for (const [m] of mealsOf(d)) for (const c of m.categories) {
       for (const it of c.items) if (matches(it.name)) n++;
     }
     return n;
   };
+
+  // ---- Nutrition: HUDS's label for each dish, from data/nutrition.json ----
+  let nutrition = null, nutLoading = null;
+  const loadNutrition = () => nutLoading || (nutLoading = fetch("data/nutrition.json", { cache: "no-cache" })
+    .then((r) => (r.ok ? r.json() : null)).then((j) => { nutrition = (j && j.dishes) || {}; return nutrition; })
+    .catch(() => { nutLoading = null; return null; }));
+  const nutBox = $("#nut");
+  try { nutBox.checked = localStorage.getItem("berg.nut") === "1"; } catch (_) {}
+  const num = (v) => (v == null ? "–" : Number(v).toLocaleString("en-US"));
+  // the line under each dish when "Nutrition" is on
+  const nutLine = (name) => {
+    const n = nutBox.checked && nutrition && nutrition[name];
+    return n ? `${num(n.cal)} cal` + (n.protein != null ? ` · ${num(n.protein)}g protein` : "") : "";
+  };
+  nutBox.onchange = () => {
+    try { localStorage.setItem("berg.nut", nutBox.checked ? "1" : "0"); } catch (_) {}
+    track("nutrition_toggled", { on: nutBox.checked });
+    if (nutBox.checked) loadNutrition().then(() => state.data && render());
+    else render();
+  };
+  const labelURL = (rec) => "https://www.foodpro.huds.harvard.edu/foodpro/menudetail.aspx?" + new URLSearchParams({ locationNum: "30", locationName: "Dining Hall", RecNumAndPort: rec });
+
+  // Every hall's menu (Annenberg and the Houses), raw, for "All halls" and a
+  // dish's "coming up"; fetched once a visit unless asked fresh.
+  let allRaw = null;
+  const fetchJSON = (file) => fetch(`data/${file}.json`, { cache: "no-cache" }).then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); });
+  const loadAllRaw = (fresh) => {
+    if (!allRaw || fresh) {
+      allRaw = Promise.all(KITCHENS.map((k) => fetchJSON(k.file).catch(() => null)))
+        .then((list) => new Map(KITCHENS.map((k, i) => [k.file, list[i]])));
+    }
+    return allRaw;
+  };
+  const MEAL_RANK = ["Breakfast", "Brunch", "Lunch", "Dinner", "Brain Break", "All Day"];
+  const dayLabel = (iso) => {
+    const t = todayISO();
+    return iso === t ? "Today" : iso === addDays(t, 1) ? "Tomorrow" : fmt(iso, { weekday: "short", month: "short", day: "numeric" });
+  };
+  // where the dish is served from today on, here and at the other kitchens
+  function comingUp(name, where, files) {
+    const t = todayISO(), out = [];
+    const scan = (data, file, label) => {
+      for (const w of data.weeks) for (const d of w.days) {
+        if (d.date < t) continue;
+        for (const m of d.meals) {
+          if (file === where.file && d.date === where.date && m.name === where.meal) continue;
+          if (m.categories.some((c) => c.items.some((it) => it.name === name && !it.removed))) out.push({ date: d.date, meal: m.name, label, file });
+        }
+      }
+    };
+    const here = !state.hall.compare && state.data;
+    if (here) scan(here, state.hall.file, state.hall.name);
+    for (const k of KITCHENS) {
+      if (here && k.file === state.hall.file) continue;
+      const f = files && files.get(k.file);
+      if (f) scan(fixed(f, k.file), k.file, k.name);
+    }
+    return out.sort((a, b) => a.date.localeCompare(b.date) || MEAL_RANK.indexOf(a.meal) - MEAL_RANK.indexOf(b.meal));
+  }
+
+  const dishDlg = $("#dishDlg");
+  let dishOpen = 0;
+  function openDish(it, where) {
+    if (!dishDlg.showModal) return;
+    const token = ++dishOpen;
+    $("#dishName").textContent = it.name;
+    const meta = $("#dishMeta"), facts = $("#dishFacts"), more = $("#dishMore");
+    meta.textContent = where ? `${where.hall} · ${dayLabel(where.date)} · ${where.meal}` : "";
+    facts.replaceChildren(el("p", "dimnote", "Loading…"));
+    more.replaceChildren();
+    dishDlg.showModal();
+    track("dish_opened", { dish: it.name.slice(0, 60), hall: state.hall.id });
+    loadNutrition().then((all) => {
+      if (token !== dishOpen) return;
+      const n = all && all[it.name];
+      facts.replaceChildren();
+      if (!n) {
+        facts.append(el("p", "dimnote", all ? "HUDS hasn't posted a nutrition label for this dish." : "Couldn't load nutrition. Check your connection?"));
+        return;
+      }
+      if (n.serving) meta.textContent = (meta.textContent ? meta.textContent + " · " : "") + `per ${n.serving}`;
+      const tiles = el("div", "tiles");
+      for (const [v, unit, label] of [[n.cal, "", "Calories"], [n.protein, "g", "Protein"], [n.carbs, "g", "Carbs"], [n.fat, "g", "Fat"]]) {
+        const t = el("div", "tile");
+        const b = el("b", null, num(v));
+        if (unit && v != null) b.append(el("small", null, unit));
+        t.append(b, el("span", null, label));
+        tiles.append(t);
+      }
+      facts.append(tiles);
+      const minor = [["Fiber", n.fiber, "g"], ["Sugar", n.sugar, "g"], ["Sat. fat", n.satfat, "g"], ["Sodium", n.sodium, "mg"]]
+        .filter(([, v]) => v != null).map(([l, v, u]) => `${l} ${num(v)}${u}`);
+      if (minor.length) facts.append(el("p", "minor", minor.join(" · ")));
+      const al = el("div", "allergens");
+      al.append(el("h3", null, "Allergens"));
+      if (n.allergens && n.allergens.length) {
+        const row = el("div", "chiprow");
+        n.allergens.forEach((a) => row.append(el("span", "achip", a)));
+        al.append(row);
+      } else al.append(el("p", "dimnote", "None listed"));
+      facts.append(al);
+      const link = el("a", "labellink", "Full label and ingredients on HUDS ↗");
+      link.href = labelURL(n.rec);
+      link.target = "_blank";
+      link.rel = "noopener";
+      facts.append(link);
+    });
+    // where else it's on this week (staples are out every day: skip them)
+    if (it.staple) { more.append(el("h3", null, "Coming up"), el("p", "dimnote", "Out every day")); return; }
+    const show = (files) => {
+      if (token !== dishOpen) return;
+      const list = comingUp(it.name, where || {}, files);
+      more.replaceChildren(el("h3", null, "Coming up"));
+      if (!list.length) { more.append(el("p", "dimnote", files ? "Not on any other menu in the next two weeks" : "Checking the other halls…")); return; }
+      // one line per meal: the Houses mostly share a menu, so name them together
+      const byMeal = new Map();
+      for (const x of list) {
+        const k = x.date + "|" + x.meal;
+        if (!byMeal.has(k)) byMeal.set(k, { ...x, files: [], labels: [] });
+        byMeal.get(k).files.push(x.file);
+        byMeal.get(k).labels.push(x.label);
+      }
+      const houses = KITCHENS.filter((k) => k.file !== "menu").map((k) => k.file);
+      const ul = el("ul", "upcoming");
+      const rows = [...byMeal.values()];
+      for (const x of rows.slice(0, 6)) {
+        const allHouses = houses.every((f) => x.files.includes(f));
+        const where = allHouses ? (x.files.includes("menu") ? "Everywhere" : "Every House")
+          : x.labels.length > 2 ? `${x.labels.slice(0, 2).join(", ")} +${x.labels.length - 2}` : x.labels.join(", ");
+        const li = el("li");
+        const w = el("span", "where", where);
+        w.title = x.labels.join(", ");
+        li.append(el("span", null, `${dayLabel(x.date)} · ${x.meal}`), w);
+        ul.append(li);
+      }
+      more.append(ul);
+      if (rows.length > 6) more.append(el("p", "dimnote", `and ${rows.length - 6} more`));
+    };
+    if (state.hall.compare) show(state.raw);
+    else { show(null); loadAllRaw().then(show); }
+  }
+  if (dishDlg.showModal) dishDlg.onclick = (e) => { // tap the backdrop to close
+    const r = dishDlg.getBoundingClientRect();
+    if (e.target === dishDlg && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dishDlg.close();
+  };
+
+  // ---- Breaks: a heads-up the week before, and a note while closed ----
+  function breakNotice() {
+    const D = state.data, t = todayISO();
+    if (!D || !D.breakFrom || state.hall.compare) return null;
+    const name = breakName(D.breakFrom), hall = state.hall.name;
+    const back = D.reopens ? ` It's back ${fmt(D.reopens, { weekday: "long", month: "long", day: "numeric" })}.` : "";
+    if (t >= D.breakFrom) {
+      if (D.reopens && t >= D.reopens) return null;
+      return { text: `${hall} is closed for ${name}.` + (back || " Menus will show up here once HUDS posts them."), open: true };
+    }
+    if ((parse(D.breakFrom) - parse(t)) / 864e5 > 7) return null;
+    // the last meal before it (not counting the Brain Break snack)
+    const days = D.weeks.flatMap((w) => w.days).filter((d) => d.date < D.breakFrom && d.meals.some((m) => m.name !== "Brain Break"));
+    const last = days[days.length - 1];
+    if (!last) return null;
+    const meal = last.meals.filter((m) => m.name !== "Brain Break").pop().name.toLowerCase();
+    return { text: `Last meal before ${name}: ${meal} ${last.date === t ? "today" : fmt(last.date, { weekday: "long", month: "short", day: "numeric" })}.` + back };
+  }
+
+  // above the menu: offline or stale data, and a coming or current break
+  function showNotes() {
+    document.querySelectorAll(".stale, .notice").forEach((n) => n.remove());
+    const notes = [];
+    const ageDays = (Date.now() - new Date(state.data.generated).getTime()) / 864e5;
+    if (!navigator.onLine) notes.push("You're offline, so this is the menu saved on this device.");
+    if (ageDays > 2) notes.push("This menu hasn't refreshed in " + Math.floor(ageDays) + " days and may be out of date.");
+    if (notes.length) grid.before(el("p", "stale", notes.join(" ")));
+    const b = !state.q && breakNotice();
+    if (!b) return;
+    const p = el("p", "notice", b.text);
+    if (b.open && state.hall.group !== "Grad schools") {
+      const btn = el("button", null, "See which halls are open");
+      btn.onclick = () => { track("break_compare_opened", { hall: state.hall.id }); pickHall(COMPARE); };
+      p.append(" ", btn);
+    }
+    grid.before(p);
+  }
 
   const goWeek = (i) => { if (i >= 0 && i < state.data.weeks.length) goTo(i, 0); };
   // the day `delta` steps away, crossing into the next or previous week at the ends
@@ -556,9 +924,11 @@
       return c;
     }).filter(Boolean);
     grid.replaceChildren(...cards);
+    showNotes();
 
     if (state.q) {
       if (!cards.length) grid.append(el("p", "empty", "No matches this week"));
+
       state.data.weeks.forEach((ow, i) => {
         if (i === state.week) return;
         const n = countHits(ow);
@@ -569,6 +939,13 @@
         p.append(b);
         grid.append(p);
       });
+      if (!state.hall.compare) {
+        const p = el("p", "hint");
+        const b = el("button", null, `Search every hall for “${q.value.trim()}” →`);
+        b.onclick = () => { track("search_all_halls", { from: state.hall.id }); pickHall(COMPARE); };
+        p.append(b);
+        grid.append(p);
+      }
     }
 
     // phone day strip, with the week arrows at either end (and a dot on days
@@ -624,6 +1001,8 @@
       opt.onclick = () => { closeHalls(true); pickHall(h); };
       groups.get(h.group).lastChild.append(opt);
     }
+    // a group of one (All halls, Annenberg) is a single full-width row
+    for (const sec of groups.values()) sec.lastChild.classList.toggle("one", sec.lastChild.childElementCount === 1);
     hallMenu.replaceChildren(...groups.values());
   })();
   const hallOpts = () => [...hallMenu.querySelectorAll(".hallopt")];
@@ -657,9 +1036,11 @@
     MEALS = h.meals;
     $("#hallName").textContent = h.name;
     for (const o of hallOpts()) o.setAttribute("aria-selected", String(o.dataset.id === h.id));
-    const shared = HALLS.filter((o) => o.file === h.file && o !== h).map((o) => o.name);
-    $(".brand .sub").textContent = shared.length ? `Same menu as ${shared.join(" & ")}` : "What's new each day";
-    document.title = `${h.name} Menu`;
+    const shared = h.compare ? [] : HALLS.filter((o) => o.file === h.file && o !== h).map((o) => o.name);
+    $(".brand .sub").textContent = h.compare ? "Annenberg and every House, side by side" : shared.length ? `Same menu as ${shared.join(" & ")}` : "What's new each day";
+    document.title = h.compare ? "All dining halls" : `${h.name} Menu`;
+    document.body.classList.toggle("compare", !!h.compare);
+    if (!h.compare) try { localStorage.setItem("berg.lastHall", h.id); } catch (_) {}
     buildHours();
     buildChips();
     updateStatus();
@@ -676,12 +1057,13 @@
     if (MEALS.includes(v.meal)) state.meal = v.meal;
     wantMeal = v.meal;
   }
-  function pickHall(h) {
+  function pickHall(h, view) {
     if (h === state.hall) return;
+    if (edit) stopEdit();
     try { localStorage.setItem("berg.hall", h.id); } catch (_) {}
     track("hall_selected", { hall: h.id, from: state.hall.id });
     const sameFile = h.file === state.hall.file;
-    const v = state.data && { iso: state.data.weeks[state.week].days[state.day].date, meal: wantMeal || state.meal };
+    const v = view || (state.data && { iso: state.data.weeks[state.week].days[state.day].date, meal: wantMeal || state.meal });
     setHall(h);
     state.open.clear();
     if (sameFile && state.data) { keepView(v); render(); return; }
@@ -831,7 +1213,7 @@
     if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !state.q) {
       e.preventDefault();
       const dir = e.key === "ArrowLeft" ? -1 : 1;
-      if (!phone.matches) return goWeek(state.week + dir);
+      if (!phone.matches && !state.hall.compare) return goWeek(state.week + dir);
       const to = step(dir);
       if (to) goTo(to.week, to.day);
     }
@@ -941,16 +1323,17 @@
   const changed = () => [...edit.draft].filter(([k, f]) => JSON.stringify(tidy(f)) !== JSON.stringify(tidy(savedFix(k))));
 
   // the menu with fixes applied; while editing, removed dishes stay (struck out)
-  function applyFixes(raw) {
+  function applyFixes(raw, file = state.hall.file) {
     const data = structuredClone(raw);
+    const key = (iso, meal) => `${file}|${iso}|${meal}`;
     for (const w of data.weeks) for (const d of w.days) {
       // a meal HUDS didn't post, given dishes
       for (const name of MEALS) {
-        const f = fixFor(fixKey(d.date, name));
+        const f = fixFor(key(d.date, name));
         if (f && !d.meals.some((m) => m.name === name) && f.add && f.add.length) d.meals.push({ name, categories: [] });
       }
       for (const m of d.meals) {
-        const f = fixFor(fixKey(d.date, m.name));
+        const f = fixFor(key(d.date, m.name));
         if (!f) continue;
         const rm = new Set(f.remove);
         for (const c of m.categories) {
@@ -961,13 +1344,22 @@
     }
     return data;
   }
-  const refresh = () => { if (state.raw) { state.data = applyFixes(state.raw); render(); } updateBar(); };
+  // a file's menu with the saved fixes, kept until they change
+  let fixedCache = new WeakMap();
+  const fixed = (raw, file) => {
+    if (edit) return applyFixes(raw, file);
+    if (!fixedCache.has(raw)) fixedCache.set(raw, applyFixes(raw, file));
+    return fixedCache.get(raw);
+  };
+  const fixAll = (files) => new Map([...files].map(([file, raw]) => [file, raw && fixed(raw, file)]));
+  const withFixes = (raw) => (state.hall.compare ? compareData(fixAll(raw)) : applyFixes(raw));
+  const refresh = () => { fixedCache = new WeakMap(); if (state.raw) { state.data = withFixes(state.raw); render(); } updateBar(); };
 
   // the menu shows without fixes if the Worker is slow or down (or offline)
   const loadFixes = () => Promise.race([
     api("/fixes").then((r) => (r.ok ? r.json() : null)),
     new Promise((r) => setTimeout(r, 3000)),
-  ]).catch(() => null).then((f) => { if (f && f.fixes) fixes = f; });
+  ]).catch(() => null).then((f) => { if (f && f.fixes) { fixes = f; fixedCache = new WeakMap(); } });
 
   // an edit to one meal's fix, from what's in force now
   function change(fk, fn, rerender = true) {
@@ -1094,15 +1486,17 @@
   let firstLoad = true;
   function load() {
     const hall = state.hall;
-    return Promise.all([fetch(`data/${hall.file}.json`, { cache: "no-cache" })
-      .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }), loadFixes()])
-      .then(([data]) => {
+    const got = hall.compare
+      ? loadAllRaw(true).then((m) => { if (![...m.values()].some(Boolean)) throw new Error("offline?"); return m; })
+      : fetchJSON(hall.file);
+    return Promise.all([got, loadFixes()])
+      .then(([raw]) => {
         if (hall.file !== state.hall.file) return; // switched hall meanwhile
         const old = state.data;
         const wasDefault = old && viewKey() === auto;
         const viewing = old && old.weeks[state.week].days[state.day].date;
-        state.raw = data;
-        state.data = applyFixes(data);
+        state.raw = raw;
+        const data = state.data = withFixes(raw);
         loadedAt = Date.now();
         if (!old && firstLoad) initialView();
         else if (!old) { keepView(carry); carry = null; }
@@ -1111,18 +1505,15 @@
         render();
         updateStatus();
         const t = new Date(data.generated);
-        const ageDays = (Date.now() - t.getTime()) / 864e5;
         $("#updated").textContent = "Updated " + t.toLocaleString("en-US", { timeZone: TZ, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-        const notes = [];
-        if (!navigator.onLine) notes.push("You're offline, so this is the menu saved on this device.");
-        if (ageDays > 2) notes.push("This menu hasn't refreshed in " + Math.floor(ageDays) + " days and may be out of date.");
-        document.querySelectorAll(".stale").forEach((n) => n.remove());
-        if (notes.length) grid.before(el("p", "stale", notes.join(" ")));
         if (data.source) $("#source").href = data.source;
       })
       .catch((e) => { if (!state.data && hall.file === state.hall.file) grid.replaceChildren(el("p", "empty", "Couldn't load the menu (" + e.message + ")")); });
   }
   load();
+  // the labels: now if "Nutrition" is on, else once the page is idle, so a tap opens at once
+  if (nutBox.checked) loadNutrition().then(() => state.data && render());
+  else setTimeout(() => (window.requestIdleCallback || setTimeout)(() => loadNutrition()), 3000);
 
   // offline support (sw.js); failing to register just means no offline
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

@@ -2,9 +2,13 @@ name: Update menu & deploy
 
 on:
   schedule:
-    # 5:00 AM Eastern (09:00 UTC) every day, so the new week is picked up
-    # Monday morning and any mid-week menu changes get refreshed too.
-    - cron: "0 9 * * *"
+    # GitHub runs scheduled jobs hours late (on-the-hour ones worst: the 9:00
+    # UTC run was landing at 7-9 PM Eastern), so ask three times a day at odd
+    # minutes: early morning, mid-morning and afternoon Eastern. A run with no
+    # menu changes commits nothing.
+    - cron: "23 8 * * *"
+    - cron: "47 13 * * *"
+    - cron: "17 19 * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -22,6 +26,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: https://bergmenu.com/

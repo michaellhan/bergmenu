@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Scrape the HUDS menus for this week and next: Annenberg into data/menu.json,
-every other kitchen in KITCHENS into data/<id>.json.
+every other kitchen in KITCHENS into data/<id>.json, and each dish's nutrition
+label (calories, macros, allergens) into data/nutrition.json.
 
 Stdlib only. Run:  python3 scrape.py
 """
@@ -17,7 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-BASE = "https://www.foodpro.huds.harvard.edu/foodpro/shtmenu.aspx"
+FOODPRO = "https://www.foodpro.huds.harvard.edu/foodpro/"
+BASE = FOODPRO + "shtmenu.aspx"
 PARAMS = {
     "sName": "HARVARD UNIVERSITY DINING SERVICES",
     "locationName": "Dining Hall",
@@ -50,6 +52,24 @@ KITCHENS = [
 TZ = ZoneInfo("America/New_York")
 DATA = Path(__file__).parent / "data"
 WEEKS_AHEAD = 1  # this week + N more
+# A kitchen whose posted menus stop at least this many days before the end of
+# the scraped range has gone on break (HUDS always posts next week in term).
+# Then we look this many days further ahead for the day it reopens.
+BREAK_DAYS = 3
+REOPEN_LOOKAHEAD = 28
+# Nutrition labels are cached here by dish name, so each recipe's label is
+# fetched once; a dish not seen on any menu for this long is dropped.
+NUTRITION = DATA / "nutrition.json"
+NUTRITION_KEEP_DAYS = 120
+# HUDS posts a closure as a dish ("Kirkland House Closed for Special Event");
+# these say which halls (app.js ids) it closes. No hall named means the kitchen.
+CLOSED = re.compile(r"\b(?:house|hall)\s+closed\b|^closed\s+(?:for|today|until)\b", re.I)
+CLOSED_HALLS = {
+    "adams": "adams", "cabot": "cabot", "currier": "currier", "dunster": "dunster",
+    "eliot": "eliot", "kirkland": "kirkland", "leverett": "leverett", "lowell": "lowell",
+    "mather": "mather", "pforzheimer": "pfoho", "pfoho": "pfoho", "quincy": "quincy",
+    "winthrop": "winthrop", "memorial hall": "annenberg", "annenberg": "annenberg",
+}
 
 # Stations whose contents are essentially the same every day. Items in these
 # categories are flagged as staples (hidden by default on the site).
@@ -86,6 +106,7 @@ WORD_FIXES = {
     "StirFry": "Stir Fry", "Stirfry": "Stir Fry", "SwissWheat": "Swiss on Wheat", "Veija": "Vieja",
     "Vegetabls": "Vegetables", "Vianaigrette": "Vinaigrette", "Zaatar": "Za'atar",
     "burger": "Burger", "dressing": "Dressing", "kimchi": "Kimchi", "power blend": "Power Blend", "sandwich": "Sandwich",
+    "Egg nog": "Eggnog", "Caper's": "Capers",
 }
 WORD_FIX = re.compile(r"\b(?:" + "|".join(map(re.escape, WORD_FIXES)) + r")\b")
 # HUDS sometimes lists the same dish under different names in one meal; map
@@ -112,6 +133,19 @@ def menu_url(loc: str, d: dt.date) -> str:
     return BASE + "?" + urllib.parse.urlencode(q)
 
 
+def long_url(loc: str, d: dt.date, meal: str) -> str:
+    """The long menu of one meal ('Lunch Menu'): the same dishes, with recipe numbers."""
+    q = {k: v for k, v in PARAMS.items() if k != "myaction"}
+    q.update(locationNum=loc, dtdate=f"{d.month}/{d.day}/{d.year}", mealName=meal)
+    return FOODPRO + "longmenucopy.aspx?" + urllib.parse.urlencode(q)
+
+
+def label_url(rec: str) -> str:
+    """A recipe's nutrition label; any kitchen and date show the same one."""
+    return FOODPRO + "menudetail.aspx?" + urllib.parse.urlencode(
+        {"locationNum": "30", "locationName": "Dining Hall", "RecNumAndPort": rec})
+
+
 def fetch(url: str, tries: int = 4) -> str:
     last = None
     for i in range(tries):
@@ -135,7 +169,28 @@ def tidy(name: str) -> str:
     name = re.sub(r"\bw/\s*", "with ", name)
     name = re.sub(r"(?<=\s)&(?=\S)", "& ", name)  # "Turkey &Swiss"
     name = re.sub(r"^Fruit,\s*", "", name)
+    # small words mid-name in lower case: "Broccoli And Cheddar Soup"
+    name = re.sub(r"(?<=\S )(And|Or|Of|With|In|On|The|To|For|At)(?= \S)", lambda w: w[0].lower(), name)
     return ALIASES.get(name, name)
+
+
+def display_name(raw: str) -> "tuple[str, bool]":
+    """A recipe name as FoodPro gives it -> (the name the site shows, halal?)."""
+    name, halal = clean(raw), False
+    if re.search(r"\(\s*H\s*\)\s*$", name):
+        name, halal = re.sub(r"\s*\(\s*H\s*\)\s*$", "", name), True
+    # FoodPro silently cuts recipe names at 60 chars; mark the cut.
+    if len(name) >= NAME_LIMIT:
+        name = name.rstrip(" &,/-") + "…"
+    # some kitchens type parts of names in capitals ("STIR FRY LO MEIN")
+    name = re.sub(r"\b[A-Z]{2,}\b", lambda w: w[0] if w[0] in ACRONYMS else w[0].capitalize(), name)
+    return tidy(name), halal
+
+
+def closed_halls(name: str) -> "list[str]":
+    """'Dunster House Closed for Special Event' -> ['dunster']; no hall named -> ['all']."""
+    low = name.lower()
+    return sorted({v for k, v in CLOSED_HALLS.items() if re.search(r"\b" + k + r"\b", low)}) or ["all"]
 
 
 def parse_day(page: str) -> list[dict]:
@@ -151,6 +206,8 @@ def parse_day(page: str) -> list[dict]:
         body = parts[i + 1]
         cats: "collections.OrderedDict[str, list]" = collections.OrderedDict()
         cur = None
+        closed: "set[str]" = set()
+        reason = ""
         pat = re.compile(
             r"shortmenucats\"><span[^>]*>--\s*(.*?)\s*--</span>"
             r"|shortmenurecipes'><span[^>]*>(.*?)</span>(.*?)</table>",
@@ -161,21 +218,21 @@ def parse_day(page: str) -> list[dict]:
                 cur = clean(m.group(1))
                 cats.setdefault(cur, [])
                 continue
-            name, tail = clean(m.group(2)), m.group(3)
+            name, halal = display_name(m.group(2))
+            tail = m.group(3)
+            if CLOSED.search(name):
+                closed.update(closed_halls(name))
+                why = re.search(r"\bclosed\s+for\s+(?:an?\s+)?(.+?)(?:\s+in\s+(?:the\s+)?yard)?$", name, re.I)
+                if why:
+                    reason = why[1].lower()
+                continue
             tags = []
             if "vgn.gif" in tail:
                 tags.append("vegan")
             elif "veg.gif" in tail:
                 tags.append("vegetarian")
-            if re.search(r"\(\s*H\s*\)\s*$", name):
-                name = re.sub(r"\s*\(\s*H\s*\)\s*$", "", name)
+            if halal:
                 tags.append("halal")
-            # FoodPro silently cuts recipe names at 60 chars; mark the cut.
-            if len(name) >= NAME_LIMIT:
-                name = name.rstrip(" &,/-") + "…"
-            # some kitchens type parts of names in capitals ("STIR FRY LO MEIN")
-            name = re.sub(r"\b[A-Z]{2,}\b", lambda w: w[0] if w[0] in ACRONYMS else w[0].capitalize(), name)
-            name = tidy(name)
             if cur is None:
                 cur = "Other"
                 cats.setdefault(cur, [])
@@ -185,6 +242,10 @@ def parse_day(page: str) -> list[dict]:
             "name": meal,
             "categories": [{"name": c, "items": v} for c, v in cats.items() if v],
         })
+        if closed:
+            meals[-1]["closed"] = sorted(closed)
+            if reason:
+                meals[-1]["closedWhy"] = reason
     meals.sort(key=lambda m: MEAL_ORDER.index(m["name"]) if m["name"] in MEAL_ORDER else 99)
     return meals
 
@@ -241,6 +302,12 @@ def merge_brunch(meals: list[dict]) -> list[dict]:
         have += [it for it in c["items"] if it["name"] not in {x["name"] for x in have}]
     order = sorted(cats, key=lambda n: n.lower() != "brunch")
     brunch = {"name": "Brunch", "categories": [{"name": n, "items": cats[n]} for n in order]}
+    closed = sorted(set(by["Breakfast"].get("closed", [])) | set(by["Lunch"].get("closed", [])))
+    if closed:
+        brunch["closed"] = closed
+        why = by["Breakfast"].get("closedWhy") or by["Lunch"].get("closedWhy")
+        if why:
+            brunch["closedWhy"] = why
     rest = [m for m in meals if m["name"] not in ("Breakfast", "Lunch")]
     return sorted([brunch] + rest, key=lambda m: MEAL_ORDER.index(m["name"]) if m["name"] in MEAL_ORDER else 99)
 
@@ -282,7 +349,7 @@ def flag_staples(days: list[dict], cafe: bool = False) -> None:
                     it["staple"] = meal["name"] != "Brain Break" and (c["staple"] or it["name"] in staple_names)
 
 
-def build(loc: str, name: str, dates: list[dt.date], pages: list[str], today: dt.date) -> "dict | None":
+def build(loc: str, name: str, dates: list[dt.date], pages: list[str], today: dt.date) -> dict:
     weeks = []
     for w in range(WEEKS_AHEAD + 1):
         days = []
@@ -300,18 +367,126 @@ def build(loc: str, name: str, dates: list[dt.date], pages: list[str], today: dt
             })
         if loc not in CAFES:
             flag_staples(days)
-        if any(d["meals"] for d in days):
+        # this week stays even with nothing posted (a break), so the site
+        # still has days to show; a later empty week is dropped
+        if w == 0 or any(d["meals"] for d in days):
             weeks.append({"start": days[0]["date"], "end": days[-1]["date"], "days": days})
     if loc in CAFES:
         flag_staples([d for w in weeks for d in w["days"]], cafe=True)
-    if not weeks or not any(d["meals"] for d in weeks[0]["days"]):
-        return None
     return {
         "location": name,
         "generated": dt.datetime.now(TZ).isoformat(timespec="seconds"),
         "source": menu_url(loc, today),
+        "until": dates[-1].isoformat(),
         "weeks": weeks,
     }
+
+
+def has_menu(page: str) -> bool:
+    return "shortmenurecipes" in page
+
+
+def looks_ok(page: str) -> bool:
+    """A FoodPro day page as we know it: a menu, or its 'No Data Available'."""
+    return has_menu(page) or "No Data Available" in page
+
+
+def break_start(dates: list[dt.date], pages: list[str]) -> "dt.date | None":
+    """The first day of a break the scraped range ends in, else None."""
+    last = max((i for i, p in enumerate(pages) if has_menu(p)), default=-1)
+    if len(dates) - 1 - last < BREAK_DAYS:
+        return None
+    return dates[last + 1]
+
+
+def find_reopening(loc: str, after: dt.date, ex: ThreadPoolExecutor) -> "dt.date | None":
+    """The first day after `after` with a menu posted, a week at a time."""
+    for w in range(0, REOPEN_LOOKAHEAD, 7):
+        days = [after + dt.timedelta(days=w + i + 1) for i in range(7)]
+        pages = list(ex.map(lambda d: fetch(menu_url(loc, d)), days))
+        for d, page in zip(days, pages):
+            if has_menu(page):
+                return d
+    return None
+
+
+# --- nutrition -------------------------------------------------------------
+
+def parse_long(page: str) -> "list[tuple[str, str]]":
+    """[(dish name as the site shows it, FoodPro recipe number)] from a long menu."""
+    out = []
+    for rec, raw in re.findall(r"RecNumAndPort=([0-9A-Za-z*]+)'[^>]*>(.*?)</a>", page, re.S):
+        out.append((display_name(raw)[0], rec))
+    return out
+
+
+NUTRIENTS = [  # (key, label on the HUDS label, unit)
+    ("fat", r"Total Fat", "g"), ("satfat", r"Saturated Fat", "g"), ("carbs", r"Total Carbohydrate\.?", "g"),
+    ("fiber", r"Dietary Fiber", "g"), ("sugar", r"Total Sugars", "g"), ("protein", r"Protein", "g"),
+    ("chol", r"Cholesterol", "mg"), ("sodium", r"Sodium", "mg"),
+]
+
+
+def parse_label(page: str) -> "dict | None":
+    """A HUDS nutrition label -> {serving, cal, protein, carbs, fat, ..., allergens}."""
+    cal = re.search(r'nutfactscaloriesval"[^>]*>\s*([\d.]+)', page)
+    if not cal:
+        return None
+    text = clean(re.sub(r"<[^>]+>", " ", page[page.find("nutfactsservsize"):]))
+    out: dict = {}
+    serv = re.findall(r'class="nutfactsservsize">([^<]*)<', page)
+    if len(serv) > 1 and clean(serv[1]):
+        out["serving"] = re.sub(r"\bozl\b", "fl oz", clean(serv[1]).lower())
+    out["cal"] = round(float(cal[1]))
+    for key, label, unit in NUTRIENTS:
+        m = re.search(r"\b" + label + r"\s+([\d.]+)\s*" + unit + r"\b", text)
+        if m:
+            v = float(m[1])
+            v = round(v) if unit == "mg" or v >= 10 else round(v, 1)
+            out[key] = int(v) if v == int(v) else v
+    al = re.search(r'class="labelallergensvalue">([^<]*)<', page)
+    if al and clean(al[1]):
+        out["allergens"] = [a.strip() for a in clean(al[1]).split(",") if a.strip()]
+    return out
+
+
+def update_nutrition(jobs: "list[tuple[str, dt.date, str]]", today: dt.date, ex: ThreadPoolExecutor) -> None:
+    """Read each meal's long menu for its dishes' recipe numbers, fetch the labels
+    not cached yet, and write data/nutrition.json: {dish name: label}."""
+    try:
+        cache = json.loads(NUTRITION.read_text()).get("dishes", {})
+    except (OSError, ValueError):
+        cache = {}
+
+    def get(url: str) -> str:
+        try:
+            return fetch(url, tries=2)
+        except RuntimeError as e:
+            print(e, file=sys.stderr)
+            return ""
+
+    longs = list(ex.map(lambda j: get(long_url(*j)), jobs))
+    recs: "dict[str, str]" = {}
+    for page in longs:
+        for dish, rec in parse_long(page):
+            recs.setdefault(dish, rec)
+    stamp = today.isoformat()
+    want = sorted({rec for dish, rec in recs.items() if dish not in cache or cache[dish].get("rec") != rec})
+    labels = dict(zip(want, ex.map(lambda r: parse_label(get(label_url(r))), want)))
+    for dish, rec in recs.items():
+        if rec in labels:
+            if labels[rec]:
+                cache[dish] = {"rec": rec, **labels[rec]}
+            else:
+                cache.pop(dish, None)
+        if dish in cache:
+            cache[dish]["seen"] = stamp
+    cutoff = (today - dt.timedelta(days=NUTRITION_KEEP_DAYS)).isoformat()
+    cache = {k: v for k, v in sorted(cache.items()) if v.get("seen", "") >= cutoff}
+    NUTRITION.write_text(json.dumps({"generated": dt.datetime.now(TZ).isoformat(timespec="seconds"),
+                                     "dishes": cache}, separators=(",", ":"), ensure_ascii=False) + "\n")
+    print(f"wrote {NUTRITION} ({len(cache)} dishes, {len(want)} labels fetched, "
+          f"{sum(1 for p in longs if p)}/{len(longs)} long menus)")
 
 
 def main() -> int:
@@ -323,20 +498,49 @@ def main() -> int:
     with ThreadPoolExecutor(max_workers=8) as ex:
         pages = list(ex.map(lambda j: fetch(menu_url(*j)), jobs))
 
-    DATA.mkdir(parents=True, exist_ok=True)
-    ok = True
-    for k, (fid, loc, name) in enumerate(KITCHENS):
-        out = build(loc, name, dates, pages[k * len(dates):(k + 1) * len(dates)], today)
-        path = DATA / f"{fid}.json"
-        if not out:
-            # Annenberg is the site's main menu, so a missing one fails the run;
-            # the others just keep their last good file (or none, between terms).
-            print(f"{name}: no menu data found; leaving {path.name} untouched", file=sys.stderr)
-            ok = ok and fid != "menu"
-            continue
-        path.write_text(json.dumps(out, separators=(",", ":"), ensure_ascii=False) + "\n")
-        n_items = sum(len(c["items"]) for w in out["weeks"] for d in w["days"] for m in d["meals"] for c in m["categories"])
-        print(f"wrote {path} ({len(out['weeks'])} weeks, {n_items} items)")
+        DATA.mkdir(parents=True, exist_ok=True)
+        ok = True
+        meals_to_read = []
+        for k, (fid, loc, name) in enumerate(KITCHENS):
+            mine = pages[k * len(dates):(k + 1) * len(dates)]
+            path = DATA / f"{fid}.json"
+            if not all(looks_ok(p) for p in mine):
+                # FoodPro changed its pages (or answered with an error): keep the
+                # last good file and fail the run, which opens an issue.
+                print(f"{name}: unexpected FoodPro page; leaving {path.name} untouched", file=sys.stderr)
+                ok = False
+                continue
+            out = build(loc, name, dates, mine, today)
+            gone = break_start(dates, mine)
+            if gone:
+                # Between terms nothing is posted at all: keep the day the break
+                # began from the last file, if it said.
+                if gone == dates[0]:
+                    try:
+                        gone = dt.date.fromisoformat(json.loads(path.read_text()).get("breakFrom") or gone.isoformat())
+                    except (OSError, ValueError):
+                        pass
+                try:
+                    back = find_reopening(loc, dates[-1], ex)
+                except RuntimeError as e:
+                    print(e, file=sys.stderr)
+                    back = None
+                out["breakFrom"] = gone.isoformat()
+                out["reopens"] = back.isoformat() if back else None
+            path.write_text(json.dumps(out, separators=(",", ":"), ensure_ascii=False) + "\n")
+            n_items = sum(len(c["items"]) for w in out["weeks"] for d in w["days"] for m in d["meals"] for c in m["categories"])
+            print(f"wrote {path} ({len(out['weeks'])} weeks, {n_items} items"
+                  + (f", break from {out['breakFrom']}, back {out['reopens']}" if gone else "") + ")")
+            # the cafés' long menus only list breakfast; their dishes that the
+            # halls also serve still find a label by name
+            if loc not in CAFES:
+                for d, page in zip(dates, mine):
+                    for meal in dict.fromkeys(re.findall(r'mealName=([A-Za-z+]+)"', page)):
+                        meals_to_read.append((loc, d, meal.replace("+", " ")))
+        try:
+            update_nutrition(meals_to_read, today, ex)
+        except Exception as e:  # noqa: BLE001  (nutrition is extra: never fail the menus for it)
+            print(f"nutrition: {e!r}", file=sys.stderr)
     return 0 if ok else 1
 
 

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Annenberg Menu</title>
-  <meta name="description" content="What's new on the Annenberg dining hall menu this week.">
+  <meta name="description" content="What's new on Harvard's dining hall menus each day: Annenberg, every House and the grad cafés, with nutrition and allergens for each dish.">
   <meta name="color-scheme" content="light dark">
   <link rel="canonical" href="https://bergmenu.com/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Annenberg Menu">
-  <meta property="og:description" content="What's new on the Annenberg dining hall menu each day, with the everyday staples filtered out.">
+  <meta property="og:description" content="What's new on Harvard's dining hall menus each day, with the everyday staples filtered out. Compare every House, and tap a dish for its nutrition.">
   <meta property="og:url" content="https://bergmenu.com/">
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafaf9">
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#131211">
@@ -64,10 +64,16 @@
       <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M12 8.5v6M9 11.5h6"/></svg>
       Add to Home Screen
     </button>
-    <label class="toggle">
-      <input type="checkbox" id="all">
-      <span>Show everything</span>
-    </label>
+    <span class="toggles">
+      <label class="toggle">
+        <input type="checkbox" id="all">
+        <span>Show everything</span>
+      </label>
+      <label class="toggle">
+        <input type="checkbox" id="nut">
+        <span>Nutrition</span>
+      </label>
+    </span>
     <div class="meta">
       <span id="updated"></span>
       <a id="source" href="https://www.foodpro.huds.harvard.edu/foodpro/shtmenu.aspx?sName=HARVARD+UNIVERSITY+DINING+SERVICES&locationNum=30&locationName=Annenberg&naFlag=1&WeeksMenus=This+Week%27s+Menus&myaction=read" target="_blank" rel="noopener">Full menu on HUDS ↗</a>
@@ -120,6 +126,15 @@
       <button class="install">Unlock</button>
       <button type="button" id="editCancel" class="done">Cancel</button>
     </form>
+  </dialog>
+
+  <dialog id="dishDlg" class="homedlg dishdlg" aria-labelledby="dishName">
+    <h2 id="dishName"></h2>
+    <p id="dishMeta" class="lede"></p>
+    <div id="dishFacts"></div>
+    <div id="dishMore" class="dishmore"></div>
+    <p class="fine">From HUDS's own labels. If you have a food allergy, check with the dining staff too.</p>
+    <form method="dialog"><button class="done">Close</button></form>
   </dialog>
 
   <div id="editBar" class="editbar" role="status" hidden>

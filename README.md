@@ -10,7 +10,8 @@ are hidden unless you tick **Show everything**.
   meal (staples included) across both weeks.
 - `manifest.webmanifest` and the icons make it installable from a phone's
   "Add to Home Screen". `sw.js` keeps it working offline with the last saved menu.
-- `.github/workflows/update.yml` re-scrapes every morning at 5 AM Eastern and publishes to GitHub Pages.
+- `.github/workflows/update.yml` re-scrapes three times a day (cron 08:23, 13:47 and 19:17 UTC; GitHub
+  often starts scheduled runs hours late, so one daily run wasn't enough) and publishes to GitHub Pages.
   If a run fails it opens a "Menu update failing" issue (closed by the next good run).
 
 ## Other dining halls
@@ -28,6 +29,39 @@ The grad cafés use the same layout as the halls. Their stations mix the day's
 dishes with plain sides and condiments, so `groupOf` in `app.js` sorts those by
 name (`DISH`, `SIDE`, `CONDIMENT`). They open weekdays only, so `scrape.py` judges
 their staples over both weeks at once (`CAFE_STAPLE_SHARE`).
+
+## All halls
+
+**All halls** (top of the picker, `?h=all`) puts Annenberg and every House kitchen on one
+page for a meal. Most days they all cook the same cycle, so kitchens with the same mains are
+one column ("Every hall", or "Every hall but Kirkland and Leverett" plus theirs), and dishes
+that aren't everywhere are highlighted. Each kitchen's name opens it. Search there covers every
+kitchen, again grouping identical results ("Every House · Lunch").
+
+## Nutrition
+
+`scrape.py` also writes `data/nutrition.json`: HUDS's label for each dish (serving, calories,
+macros, sodium, allergens), keyed by dish name. It reads each kitchen's long menu
+(`longmenucopy.aspx`, which carries each dish's recipe number), then fetches the label
+(`menudetail.aspx`) only for recipes it hasn't seen, so a daily run fetches a few dozen.
+Dishes not seen for 120 days drop out. The cafés' long menus only cover breakfast, so they get
+labels only where a dish shares its name with a hall dish.
+
+Tapping any dish opens a sheet with its label, allergens, a link to HUDS's full label and
+ingredients, and where it's on next (across every hall). The **Nutrition** toggle in the
+footer adds calories and protein under each dish.
+
+## Closures and breaks
+
+HUDS posts closures as dish names ("Kirkland House Closed for Special Event"). `scrape.py`
+drops those and records `closed` (hall ids, or `all`) and `closedWhy` on the meal; the site
+shows a note instead of the menu and counts the hall as closed.
+
+When a kitchen's menu ends with three or more empty days, the file gets `breakFrom` (the first
+empty day) and, if FoodPro already has menus within four weeks, `reopens`. The site then says
+"Closed for winter break · back Jan 20" instead of a false "Open", and warns a week ahead with
+the last meal before the break. A kitchen with nothing posted at all keeps its last file rather
+than failing the run.
 
 Links: `?d=2026-10-02&m=Dinner` opens a day and meal, `?q=tacos` a search. The
 address bar follows along as you browse, and each day has a share button.
@@ -54,8 +88,8 @@ npx wrangler secret put PASSWORD
 ## Hours
 
 Meal times live in `HOURS` in `app.js`, which also builds the hours popover.
-Holidays and breaks come from the data: a meal with no menu posted counts as
-closed in the open/closed status.
+Holidays and breaks come from the data: a meal with no menu posted, or marked
+closed, counts as closed in the open/closed status (see "Closures and breaks").
 
 ## Run locally
 
