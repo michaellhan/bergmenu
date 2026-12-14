@@ -488,7 +488,7 @@ body.editing { padding-bottom: calc(90px + env(safe-area-inset-bottom)); }
 /* dishes: each one opens its nutrition label */
 .dish { display: block; width: 100%; padding: 0; text-align: left; line-height: inherit; }
 .dish .dn { overflow-wrap: anywhere; }
-.dish .nut { display: block; margin-top: 1px; font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.dish .nut { display: block; margin-top: 1px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 @media (hover: hover) {
   .dish:hover .dn { text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; }
 }
@@ -513,8 +513,8 @@ body.editing { padding-bottom: calc(90px + env(safe-area-inset-bottom)); }
 .upcoming { list-style: none; margin: 0; padding: 0; }
 .homedlg .upcoming li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 13.5px; }
 .upcoming .where { color: var(--muted); text-align: right; }
-.dimnote { margin: 0; color: var(--faint); font-size: 13px; }
-.homedlg .fine { margin: 14px 0 0; color: var(--faint); font-size: 11.5px; line-height: 1.4; }
+.dimnote { margin: 0; color: var(--muted); font-size: 13px; }
+.homedlg .fine { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
 @media (max-width: 860px) {
   /* phones: the label is a sheet from the bottom */
   .dishdlg {
@@ -554,7 +554,7 @@ body.editing { padding-bottom: calc(90px + env(safe-area-inset-bottom)); }
 .grp h4 .kname::after { content: none; }
 .grp h4 span.kname { text-transform: none; }
 .grp h4 span.kname:hover { color: var(--muted); }
-.offline { margin: 16px 0 0; color: var(--faint); font-size: 12.5px; }
+.offline { margin: 16px 0 0; color: var(--muted); font-size: 12.5px; }
 body.compare .editbtn { display: none; }
 body.compare:not(.searching) .grid { display: block; }
 body.compare:not(.searching) .day:not(.active) { display: none; }
