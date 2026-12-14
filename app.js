@@ -643,8 +643,11 @@
     for (const g of list) {
       const sec = el("section", "hallcol"), h3 = el("h3");
       const missing = d.halls.filter((h) => !off.includes(h.k.name) && !g.ks.includes(h.k)).map((h) => h.k.name);
+      const missingHouses = d.halls.filter((h) => h.k.file !== "menu" && !off.includes(h.k.name) && !g.ks.includes(h.k)).map((h) => h.k.name);
+      const noBerg = !g.ks.some((k) => k.file === "menu");
       if (!missing.length && serving > 1) h3.append(off.length ? "Every open hall" : "Every hall");
       else if (g.ks.length >= 4 && missing.length <= 2) h3.append(`Every hall but ${nameList(missing)}`);
+      else if (noBerg && g.ks.length >= 3 && missingHouses.length <= 2) h3.append(missingHouses.length ? `Every House but ${nameList(missingHouses)}` : "Every House");
       else g.ks.forEach((k, i) => h3.append(...(i ? [", "] : []), kitchenHead(k, d.date)));
       sec.append(h3);
       if (g.items.length) {
