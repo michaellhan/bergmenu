@@ -43,7 +43,9 @@ jobs:
           git config user.email "menu-bot@users.noreply.github.com"
           git add data/
           git diff --cached --quiet || git commit -m "Update menu $(date -u +%F)"
-          git push
+          # main may have moved on since checkout (a push mid-run, or a re-run):
+          # replay on top, keeping this run's freshly scraped data.
+          git push || { git pull --rebase -X theirs && git push; }
       - name: Build site
         run: |
           mkdir -p _site/data
